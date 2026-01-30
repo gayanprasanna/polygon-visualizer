@@ -1,0 +1,457 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Polygon Visualizer</title>
+    <style>
+        body {
+            margin: 0;
+            padding: 0;
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            background: #000;
+            overflow: hidden;
+        }
+        canvas {
+            display: block;
+            background: #000;
+            cursor: none;
+        }
+        .info {
+            position: absolute;
+            top: 20px;
+            left: 50%;
+            transform: translateX(-50%);
+            color: #888;
+            font-size: 14px;
+            text-align: center;
+            pointer-events: none;
+            z-index: 10;
+        }
+        .controls {
+            position: absolute;
+            bottom: 20px;
+            left: 50%;
+            transform: translateX(-50%);
+            text-align: center;
+            z-index: 10;
+        }
+        button {
+            padding: 8px 16px;
+            margin: 0 4px;
+            font-size: 12px;
+            cursor: pointer;
+            background: rgba(255, 255, 255, 0.1);
+            color: #888;
+            border: 1px solid #333;
+            border-radius: 3px;
+            transition: all 0.2s;
+        }
+        button:hover {
+            background: rgba(255, 255, 255, 0.15);
+            color: #aaa;
+            border-color: #555;
+        }
+        button.active {
+            background: rgba(255, 255, 255, 0.2);
+            color: #fff;
+            border-color: #666;
+        }
+    </style>
+</head>
+<body>
+    <div class="info" id="status">Move your mouse to find closest point on polygons</div>
+    
+    <canvas id="canvas"></canvas>
+    
+    <div class="controls">
+        <button onclick="setMode('all')" class="active" id="btn-all">All Polygons</button>
+        <button onclick="setMode(0)" id="btn-0">Triangle</button>
+        <button onclick="setMode(1)" id="btn-1">Square</button>
+        <button onclick="setMode(2)" id="btn-2">Concave</button>
+        <button onclick="setMode(3)" id="btn-3">Pentagon</button>
+    </div>
+
+    <script>
+        /*
+         * POLYGON VISUALIZER
+         * 
+         * This program finds the closest point on or inside a polygon to your mouse cursor.
+         * The main algorithm is O(n) time complexity, where n is the number of polygon edges.
+         * 
+         * How it works:
+         * 1. Check if your mouse is inside the polygon (using winding number algorithm)
+         * 2. If inside, the closest point is your mouse position itself
+         * 3. If outside, check each edge to find which point on the polygon boundary is closest
+         */
+
+        // Small number for floating point comparisons
+        const EPSILON = 0.000000001;
+
+        /**
+         * Calculate straight-line distance between two points
+         */
+        function getDistance(point1, point2) {
+            const horizontalDistance = point2.x - point1.x;
+            const verticalDistance = point2.y - point1.y;
+            return Math.sqrt(horizontalDistance * horizontalDistance + verticalDistance * verticalDistance);
+        }
+
+        /**
+         * Check which side of a line a point is on
+         * Returns positive if point is on the left, negative if on the right, zero if on the line
+         */
+        function getPointSide(lineStart, lineEnd, testPoint) {
+            // This uses the cross product to determine orientation
+            const lineDirectionX = lineEnd.x - lineStart.x;
+            const lineDirectionY = lineEnd.y - lineStart.y;
+            const pointDirectionX = testPoint.x - lineStart.x;
+            const pointDirectionY = testPoint.y - lineStart.y;
+            
+            return lineDirectionX * pointDirectionY - pointDirectionX * lineDirectionY;
+        }
+
+        /**
+         * Check if a point lies exactly on a line segment
+         */
+        function isPointOnEdge(edgeStart, edgeEnd, testPoint) {
+            // First check: Is the point on the infinite line?
+            const crossProduct = getPointSide(edgeStart, edgeEnd, testPoint);
+            if (Math.abs(crossProduct) > EPSILON) {
+                return false; // Point is not on the line
+            }
+
+            // Second check: Is the point between the segment endpoints?
+            const vectorToPoint_x = testPoint.x - edgeStart.x;
+            const vectorToPoint_y = testPoint.y - edgeStart.y;
+            const segmentVector_x = edgeEnd.x - edgeStart.x;
+            const segmentVector_y = edgeEnd.y - edgeStart.y;
+            
+            const dotProduct = vectorToPoint_x * segmentVector_x + vectorToPoint_y * segmentVector_y;
+            const segmentLengthSquared = segmentVector_x * segmentVector_x + segmentVector_y * segmentVector_y;
+
+            // Point must be between 0 and segment length
+            if (dotProduct < -EPSILON || dotProduct > segmentLengthSquared + EPSILON) {
+                return false;
+            }
+
+            return true;
+        }
+
+        /**
+         * Test if a point is inside a polygon using the winding number algorithm
+         * The winding number counts how many times the polygon winds around the point
+         */
+        function isPointInsidePolygon(polygon, testPoint) {
+            let windingNumber = 0;
+            const edgeCount = polygon.length;
+
+            // Check each edge of the polygon
+            for (let i = 0; i < edgeCount; i++) {
+                const edgeStart = polygon[i];
+                const edgeEnd = polygon[(i + 1) % edgeCount]; // Wrap around to first vertex
+
+                // If point is exactly on the edge, count it as inside
+                if (isPointOnEdge(edgeStart, edgeEnd, testPoint)) {
+                    return true;
+                }
+
+                // Check if edge crosses a horizontal ray extending right from the test point
+                const isStartBelow = edgeStart.y <= testPoint.y;
+                const isEndBelow = edgeEnd.y <= testPoint.y;
+
+                if (isStartBelow && !isEndBelow) {
+                    // Edge goes upward
+                    if (getPointSide(edgeStart, edgeEnd, testPoint) > 0) {
+                        windingNumber++; // Edge crosses ray from left to right
+                    }
+                } else if (!isStartBelow && isEndBelow) {
+                    // Edge goes downward
+                    if (getPointSide(edgeStart, edgeEnd, testPoint) < 0) {
+                        windingNumber--; // Edge crosses ray from right to left
+                    }
+                }
+            }
+
+            // If winding number is non-zero, point is inside
+            return windingNumber !== 0;
+        }
+
+        /**
+         * Find the closest point on a line segment to a given point
+         */
+        function findClosestPointOnEdge(edgeStart, edgeEnd, testPoint) {
+            const segmentVector_x = edgeEnd.x - edgeStart.x;
+            const segmentVector_y = edgeEnd.y - edgeStart.y;
+            const segmentLengthSquared = segmentVector_x * segmentVector_x + segmentVector_y * segmentVector_y;
+
+            // Handle degenerate case where edge has zero length
+            if (segmentLengthSquared < EPSILON) {
+                return { x: edgeStart.x, y: edgeStart.y };
+            }
+
+            // Project the test point onto the line containing the segment
+            // This tells us how far along the segment the closest point is
+            const vectorToPoint_x = testPoint.x - edgeStart.x;
+            const vectorToPoint_y = testPoint.y - edgeStart.y;
+            const projection = (vectorToPoint_x * segmentVector_x + vectorToPoint_y * segmentVector_y) / segmentLengthSquared;
+
+            // Clamp the projection to stay within the segment (0 to 1)
+            let positionAlongSegment = projection;
+            if (positionAlongSegment < 0) {
+                positionAlongSegment = 0; // Closest point is the start
+            } else if (positionAlongSegment > 1) {
+                positionAlongSegment = 1; // Closest point is the end
+            }
+
+            // Calculate the actual point at this position
+            const closestX = edgeStart.x + positionAlongSegment * segmentVector_x;
+            const closestY = edgeStart.y + positionAlongSegment * segmentVector_y;
+
+            return { x: closestX, y: closestY };
+        }
+
+        /**
+         * MAIN ALGORITHM: Find the closest point on or inside a polygon to a given position
+         * Time complexity: O(n) where n is the number of vertices
+         */
+        function closestPointInPolygon(polygon, position) {
+            // Step 1: Check if the point is already inside or on the polygon
+            if (isPointInsidePolygon(polygon, position)) {
+                // Point is inside, so it's already at the closest position
+                return { x: position.x, y: position.y };
+            }
+
+            // Step 2: Point is outside, so find the closest point on the boundary
+            let closestPoint = null;
+            let shortestDistance = Infinity;
+
+            const edgeCount = polygon.length;
+            
+            // Check each edge of the polygon
+            for (let i = 0; i < edgeCount; i++) {
+                const edgeStart = polygon[i];
+                const edgeEnd = polygon[(i + 1) % edgeCount]; // Wrap around to first vertex
+
+                // Find closest point on this edge
+                const candidatePoint = findClosestPointOnEdge(edgeStart, edgeEnd, position);
+                const distanceToCandidate = getDistance(position, candidatePoint);
+
+                // Keep track of the closest point found so far
+                if (distanceToCandidate < shortestDistance) {
+                    shortestDistance = distanceToCandidate;
+                    closestPoint = candidatePoint;
+                }
+            }
+
+            return closestPoint;
+        }
+
+        // Canvas Visualization
+
+        const canvas = document.getElementById('canvas');
+        const ctx = canvas.getContext('2d');
+        const statusDiv = document.getElementById('status');
+
+        /**
+         * Make the canvas fill the entire window
+         */
+        function resizeCanvas() {
+            canvas.width = window.innerWidth;
+            canvas.height = window.innerHeight;
+            draw();
+        }
+        
+        // Redraw when window is resized
+        window.addEventListener('resize', resizeCanvas);
+
+        // Polygon Templates
+        // Each polygon is defined with coordinates from 0 to 1, which will be scaled to fit the canvas
+        const polygonTemplates = [
+            // Triangle
+            [
+                { x: 0.5, y: 0.2 },
+                { x: 0.85, y: 0.8 },
+                { x: 0.15, y: 0.8 }
+            ],
+            // Square
+            [
+                { x: 0.2, y: 0.2 },
+                { x: 0.8, y: 0.2 },
+                { x: 0.8, y: 0.8 },
+                { x: 0.2, y: 0.8 }
+            ],
+            // Concave
+            [
+                { x: 0.2, y: 0.2 },
+                { x: 0.8, y: 0.2 },
+                { x: 0.8, y: 0.8 },
+                { x: 0.5, y: 0.5 },
+                { x: 0.2, y: 0.8 }
+            ],
+            // Pentagon
+            [
+                { x: 0.5, y: 0.15 },
+                { x: 0.85, y: 0.4 },
+                { x: 0.7, y: 0.85 },
+                { x: 0.3, y: 0.85 },
+                { x: 0.15, y: 0.4 }
+            ],
+
+        ];
+
+        // Current view mode: 'all' shows grid of polygons, or a number shows single polygon
+        let viewMode = 'all';
+        
+        // Current mouse position (used as test point)
+        let mousePosition = { 
+            x: window.innerWidth / 2, 
+            y: window.innerHeight / 2 
+        };
+        
+        // Visual size of the mouse marker
+        let mouseMarkerRadius = 12;
+
+        /**
+         * Convert a polygon template (with 0-1 coordinates) to actual screen coordinates
+         */
+        function scalePolygonToFit(template, cellX, cellY, cellSize) {
+            // Add some padding so polygon doesn't touch the edges
+            const padding = cellSize * 0.15;
+            const usableSize = cellSize - 2 * padding;
+            
+            // Transform each point from 0-1 coordinates to screen coordinates
+            return template.map(point => ({
+                x: cellX + padding + point.x * usableSize,
+                y: cellY + padding + point.y * usableSize
+            }));
+        }
+
+        /**
+         * Switch between viewing all polygons or a single one
+         */
+        function setMode(mode) {
+            viewMode = mode;
+            
+            // Update which button looks "active"
+            document.querySelectorAll('.controls button').forEach(button => {
+                button.classList.remove('active');
+            });
+            
+            if (mode === 'all') {
+                document.getElementById('btn-all').classList.add('active');
+            } else {
+                document.getElementById(`btn-${mode}`).classList.add('active');
+            }
+            
+            draw();
+        }
+
+        /**
+         * Draw a single polygon and optionally show the closest point to the mouse
+         */
+        function drawPolygon(polygon, shouldShowClosestPoint = true) {
+            // Draw the polygon outline
+            ctx.beginPath();
+            ctx.moveTo(polygon[0].x, polygon[0].y);
+            for (let i = 1; i < polygon.length; i++) {
+                ctx.lineTo(polygon[i].x, polygon[i].y);
+            }
+            ctx.closePath();
+            ctx.strokeStyle = '#444';
+            ctx.lineWidth = 1.5;
+            ctx.stroke();
+
+            if (shouldShowClosestPoint) {
+                // Calculate where the closest point is
+                const closestPoint = closestPointInPolygon(polygon, mousePosition);
+
+                // Draw a white dot at the closest point
+                ctx.beginPath();
+                ctx.arc(closestPoint.x, closestPoint.y, 4, 0, 2 * Math.PI);
+                ctx.fillStyle = '#fff';
+                ctx.fill();
+            }
+        }
+
+        /**
+         * Main drawing function - redraws everything on the canvas
+         */
+        function draw() {
+            // Clear the screen with black background
+            ctx.fillStyle = '#000';
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+            if (viewMode === 'all') {
+                // Show all polygons in a 2x2 grid
+                const numberOfColumns = 2;
+                const numberOfRows = 2;
+                const cellWidth = canvas.width / numberOfColumns;
+                const cellHeight = canvas.height / numberOfRows;
+
+                for (let i = 0; i < polygonTemplates.length; i++) {
+                    const columnIndex = i % numberOfColumns;
+                    const rowIndex = Math.floor(i / numberOfColumns);
+                    const cellStartX = columnIndex * cellWidth;
+                    const cellStartY = rowIndex * cellHeight;
+                    
+                    // Use smaller dimension to keep polygons square
+                    const cellSize = Math.min(cellWidth, cellHeight);
+                    
+                    // Center the polygon within its cell
+                    const centerOffsetX = (cellWidth - cellSize) / 2;
+                    const centerOffsetY = (cellHeight - cellSize) / 2;
+                    
+                    const scaledPolygon = scalePolygonToFit(
+                        polygonTemplates[i], 
+                        cellStartX + centerOffsetX, 
+                        cellStartY + centerOffsetY, 
+                        cellSize
+                    );
+                    
+                    drawPolygon(scaledPolygon, true);
+                }
+            } else {
+                // Show a single polygon, centered and large
+                const polygonSize = Math.min(canvas.width, canvas.height) * 0.6;
+                const startX = (canvas.width - polygonSize) / 2;
+                const startY = (canvas.height - polygonSize) / 2;
+                
+                const scaledPolygon = scalePolygonToFit(
+                    polygonTemplates[viewMode], 
+                    startX, 
+                    startY, 
+                    polygonSize
+                );
+                
+                drawPolygon(scaledPolygon, true);
+            }
+
+            // Draw the mouse position marker (white circle with gray inner ring)
+            ctx.beginPath();
+            ctx.arc(mousePosition.x, mousePosition.y, mouseMarkerRadius, 0, 2 * Math.PI);
+            ctx.strokeStyle = '#fff';
+            ctx.lineWidth = 2;
+            ctx.stroke();
+            
+            ctx.beginPath();
+            ctx.arc(mousePosition.x, mousePosition.y, mouseMarkerRadius - 4, 0, 2 * Math.PI);
+            ctx.strokeStyle = '#888';
+            ctx.lineWidth = 1;
+            ctx.stroke();
+        }
+
+        /**
+         * Track mouse movement to update the test point position
+         */
+        canvas.addEventListener('mousemove', (event) => {
+            mousePosition.x = event.clientX;
+            mousePosition.y = event.clientY;
+            draw(); // Redraw everything with new mouse position
+        });
+
+        // Initialize the canvas when page loads
+        resizeCanvas();
+    </script>
+</body>
+</html>
